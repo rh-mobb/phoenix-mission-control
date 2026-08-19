@@ -38,6 +38,8 @@ spec:
               value: /var/run/secrets/sts/token
             - name: HOME
               value: /tmp
+            - name: PYTHONUNBUFFERED
+              value: "1"
           volumeMounts:
             - name: s3-writer-code
               mountPath: /app

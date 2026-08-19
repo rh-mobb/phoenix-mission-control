@@ -13,6 +13,9 @@ primaryRegion: us-east-1
 primaryCluster: ""
 primaryHealthUrl: ""
 
+drRegion: ""
+drCluster: ""
+
 route:
   enabled: true
   customDomain: ""

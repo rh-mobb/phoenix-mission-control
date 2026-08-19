@@ -31,6 +31,8 @@ data:
     PRIMARY_REGION = os.environ.get("PRIMARY_REGION", "us-east-1")
     PRIMARY_CLUSTER = os.environ.get("PRIMARY_CLUSTER", "")
     PRIMARY_HEALTH_URL = os.environ.get("PRIMARY_HEALTH_URL", "")
+    DR_REGION = os.environ.get("DR_REGION", "")
+    DR_CLUSTER = os.environ.get("DR_CLUSTER", "")
     EFS_LOG = Path("/data/flight-recorder/shared-timeline.jsonl")
 
     s3_client = boto3.client("s3", region_name=AWS_REGION)
@@ -133,6 +135,8 @@ data:
             "cluster": CLUSTER_NAME,
             "primary_region": PRIMARY_REGION,
             "primary_cluster": PRIMARY_CLUSTER,
+            "dr_region": DR_REGION,
+            "dr_cluster": DR_CLUSTER,
             "is_dr_site": is_dr_site,
             "primary_healthy": primary_healthy,
             "s3": {
@@ -320,6 +324,7 @@ data:
         }
         .dr-indicator.up { background: var(--green); box-shadow: 0 0 8px var(--green-glow); }
         .dr-indicator.down { background: var(--red); box-shadow: 0 0 8px var(--red-glow); animation: pulse-badge 1s ease-in-out infinite; }
+    .dr-indicator.standby { background: var(--yellow); box-shadow: 0 0 8px var(--yellow-glow); }
         .dr-node .site-name { font-size: 0.75rem; font-weight: 500; }
         .dr-node .site-detail { font-size: 0.65rem; color: var(--text-dim); }
         .replication-arrow {
@@ -469,7 +474,7 @@ data:
           const primaryStatus = isDR ? (primaryHealthy ? 'ONLINE' : 'DOWN') : 'ONLINE';
           const drSiteStatus = isDR ? 'ACTIVE' : 'STANDBY';
           const primaryIndicator = primaryStatus === 'ONLINE' ? 'up' : 'down';
-          const drIndicator = isDR ? 'up' : 'up';
+          const drIndicator = isDR ? 'up' : 'standby';
 
           let replicationHtml = '';
           if (!isDR) {
@@ -508,8 +513,8 @@ data:
             <div class="dr-node">
               <div class="dr-indicator ${drIndicator}"></div>
               <div>
-                <div class="site-name">DR Site — ${data.region || '--'}</div>
-                <div class="site-detail">${data.cluster || '--'} &bull; ${drSiteStatus}</div>
+                <div class="site-name">DR Site — ${data.dr_region || '--'}</div>
+                <div class="site-detail">${data.dr_cluster || '--'} &bull; ${drSiteStatus}</div>
               </div>
             </div>`;
         }

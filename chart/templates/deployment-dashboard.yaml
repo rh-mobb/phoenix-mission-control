@@ -41,6 +41,10 @@ spec:
               value: {{ .Values.primaryCluster | quote }}
             - name: PRIMARY_HEALTH_URL
               value: {{ .Values.primaryHealthUrl | quote }}
+            - name: DR_REGION
+              value: {{ .Values.drRegion | quote }}
+            - name: DR_CLUSTER
+              value: {{ .Values.drCluster | quote }}
             - name: AWS_ROLE_ARN
               value: {{ .Values.s3.roleArn | quote }}
             - name: AWS_WEB_IDENTITY_TOKEN_FILE
