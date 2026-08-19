@@ -1,0 +1,125 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: s3-writer-code
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "phoenix.labels" . | nindent 4 }}
+data:
+  telemetry.py: |
+    #!/usr/bin/env python3
+    """PHOENIX-7 Telemetry Transmitter
+
+    Generates simulated spacecraft telemetry and writes JSON payloads to S3
+    every 15 seconds. Each record captures subsystem health, environmental
+    readings, and mission events for the PHOENIX-7 deep-space mission.
+    """
+
+    import json
+    import os
+    import random
+    import time
+    import uuid
+    from datetime import datetime, timezone
+
+    import boto3
+
+    S3_BUCKET = os.environ["S3_BUCKET"]
+    AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
+    CLUSTER_NAME = os.environ.get("CLUSTER_NAME", "unknown")
+
+    SUBSYSTEMS = ["COMMS", "POWER", "THERMAL", "ADCS", "PROP", "CDH", "PAYLOAD", "GNC"]
+
+    MISSION_EVENTS = [
+        "Telemetry beacon transmitted successfully",
+        "Solar array voltage nominal",
+        "Star tracker calibration complete",
+        "Reaction wheel desaturation executed",
+        "Downlink pass completed — {} packets transferred",
+        "Thermal radiator panel adjustment complete",
+        "Battery charge cycle initiated",
+        "Antenna gimbal repositioned for ground station pass",
+        "Navigation solution updated — ephemeris data nominal",
+        "Payload instrument power-on self-test passed",
+        "Communication link margin verified at {:.1f} dB",
+        "Orbital position fix acquired via GPS constellation",
+        "Momentum dump completed — reaction wheels nominal",
+        "Solar panel tracking adjustment — efficiency at {:.1f}%",
+        "Telemetry compression ratio optimized to {:.1f}:1",
+    ]
+
+    STATUS_WEIGHTS = {
+        "NOMINAL": 85,
+        "ADVISORY": 10,
+        "CAUTION": 5,
+    }
+
+    def weighted_status():
+        r = random.randint(1, 100)
+        if r <= 85:
+            return "NOMINAL"
+        elif r <= 95:
+            return "ADVISORY"
+        else:
+            return "CAUTION"
+
+    def generate_telemetry():
+        now = datetime.now(timezone.utc)
+        subsystem = random.choice(SUBSYSTEMS)
+        status = weighted_status()
+
+        event_template = random.choice(MISSION_EVENTS)
+        if "{}" in event_template:
+            event = event_template.format(random.randint(100, 9999))
+        elif "{:.1f}" in event_template:
+            event = event_template.format(random.uniform(3.0, 98.0))
+        else:
+            event = event_template
+
+        telemetry = {
+            "mission": "PHOENIX-7",
+            "timestamp": now.isoformat(),
+            "cluster": CLUSTER_NAME,
+            "region": AWS_REGION,
+            "subsystem": subsystem,
+            "status": status,
+            "readings": {
+                "cpu_temp_c": round(random.uniform(35.0, 78.0), 2),
+                "solar_voltage_v": round(random.uniform(28.0, 34.5), 2),
+                "battery_pct": round(random.uniform(62.0, 99.0), 1),
+                "signal_dbm": round(random.uniform(-120.0, -65.0), 1),
+                "altitude_km": round(random.uniform(380.0, 420.0), 2),
+                "velocity_kms": round(random.uniform(7.65, 7.70), 4),
+            },
+            "event": event,
+            "transmission_id": str(uuid.uuid4()),
+        }
+        return telemetry, now
+
+    def write_to_s3(s3_client, telemetry, now):
+        key = now.strftime("telemetry/%Y/%m/%d/%H%M%S") + f"-{uuid.uuid4().hex[:6]}.json"
+        s3_client.put_object(
+            Bucket=S3_BUCKET,
+            Key=key,
+            Body=json.dumps(telemetry, indent=2),
+            ContentType="application/json",
+        )
+        return key
+
+    def main():
+        print(f"[PHOENIX-7] Telemetry Transmitter online — bucket={S3_BUCKET} region={AWS_REGION}")
+        s3_client = boto3.client("s3", region_name=AWS_REGION)
+        seq = 0
+        while True:
+            try:
+                telemetry, now = generate_telemetry()
+                key = write_to_s3(s3_client, telemetry, now)
+                seq += 1
+                print(f"[TX #{seq:05d}] {now.isoformat()} | {telemetry['subsystem']:>8} | "
+                      f"{telemetry['status']:<8} | s3://{S3_BUCKET}/{key}")
+            except Exception as e:
+                print(f"[ERROR] Telemetry write failed: {e}")
+            time.sleep(15)
+
+    if __name__ == "__main__":
+        main()

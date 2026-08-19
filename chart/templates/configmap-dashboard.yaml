@@ -1,0 +1,583 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: dashboard-code
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "phoenix.labels" . | nindent 4 }}
+data:
+  app.py: |
+    #!/usr/bin/env python3
+    """PHOENIX-7 Mission Control Dashboard
+
+    Flask web application providing a real-time view of telemetry data from S3
+    and flight recorder entries from EFS. Includes disaster recovery status
+    monitoring and primary site health probing.
+    """
+
+    import json
+    import os
+    import urllib.request
+    from pathlib import Path
+
+    import boto3
+    from flask import Flask, jsonify, send_file
+
+    app = Flask(__name__)
+
+    S3_BUCKET = os.environ.get("S3_BUCKET", "")
+    AWS_REGION = os.environ.get("AWS_REGION", "us-east-1")
+    CLUSTER_NAME = os.environ.get("CLUSTER_NAME", "unknown")
+    PRIMARY_REGION = os.environ.get("PRIMARY_REGION", "us-east-1")
+    PRIMARY_CLUSTER = os.environ.get("PRIMARY_CLUSTER", "")
+    PRIMARY_HEALTH_URL = os.environ.get("PRIMARY_HEALTH_URL", "")
+    EFS_LOG = Path("/data/flight-recorder/shared-timeline.jsonl")
+
+    s3_client = boto3.client("s3", region_name=AWS_REGION)
+
+    def get_s3_data():
+        """Use paginator to count ALL S3 objects and return the 15 most recent."""
+        all_keys = []
+        try:
+            paginator = s3_client.get_paginator("list_objects_v2")
+            for page in paginator.paginate(Bucket=S3_BUCKET, Prefix="telemetry/"):
+                for obj in page.get("Contents", []):
+                    all_keys.append(obj["Key"])
+        except Exception as e:
+            print(f"[WARN] S3 list failed: {e}")
+            return [], 0
+
+        s3_total = len(all_keys)
+        all_keys.sort(reverse=True)
+        recent_keys = all_keys[:15]
+
+        records = []
+        for key in recent_keys:
+            try:
+                resp = s3_client.get_object(Bucket=S3_BUCKET, Key=key)
+                data = json.loads(resp["Body"].read().decode("utf-8"))
+                records.append(data)
+            except Exception as e:
+                print(f"[WARN] S3 read failed for {key}: {e}")
+        return records, s3_total
+
+    def get_efs_data():
+        """Read ALL lines from EFS shared timeline and return the 15 most recent."""
+        if not EFS_LOG.exists():
+            return [], 0
+        try:
+            with open(EFS_LOG, "r") as f:
+                lines = f.readlines()
+            efs_total = len(lines)
+            recent_lines = lines[-15:]
+            recent_lines.reverse()
+            records = []
+            for line in recent_lines:
+                line = line.strip()
+                if line:
+                    records.append(json.loads(line))
+            return records, efs_total
+        except Exception as e:
+            print(f"[WARN] EFS read failed: {e}")
+            return [], 0
+
+    def check_primary_health():
+        """Probe the primary site health endpoint."""
+        if not PRIMARY_HEALTH_URL:
+            return None
+        try:
+            req = urllib.request.Request(PRIMARY_HEALTH_URL, method="GET")
+            req.add_header("User-Agent", "PhoenixMC/1.0")
+            resp = urllib.request.urlopen(req, timeout=5)
+            return resp.status == 200
+        except Exception:
+            return False
+
+    @app.route("/")
+    def index():
+        return send_file("/app/index.html")
+
+    @app.route("/healthz")
+    def healthz():
+        return jsonify({"status": "ok", "mission": "PHOENIX-7"}), 200
+
+    @app.route("/api/data")
+    def api_data():
+        s3_records, s3_total = get_s3_data()
+        efs_records, efs_total = get_efs_data()
+
+        is_dr_site = AWS_REGION != PRIMARY_REGION
+        primary_healthy = None
+        status = "NOMINAL"
+
+        if is_dr_site:
+            primary_healthy = check_primary_health()
+            if primary_healthy is True:
+                status = "DR ACTIVE — PRIMARY RECOVERED"
+            elif primary_healthy is False:
+                status = "DR ACTIVE"
+            else:
+                status = "DR ACTIVE"
+        else:
+            if s3_total == 0 and efs_total == 0:
+                status = "OFFLINE"
+            elif s3_total == 0 or efs_total == 0:
+                status = "DEGRADED"
+            else:
+                status = "NOMINAL"
+
+        return jsonify({
+            "mission": "PHOENIX-7",
+            "status": status,
+            "region": AWS_REGION,
+            "cluster": CLUSTER_NAME,
+            "primary_region": PRIMARY_REGION,
+            "primary_cluster": PRIMARY_CLUSTER,
+            "is_dr_site": is_dr_site,
+            "primary_healthy": primary_healthy,
+            "s3": {
+                "records": s3_records,
+                "total": s3_total,
+            },
+            "efs": {
+                "records": efs_records,
+                "total": efs_total,
+            },
+        })
+
+    if __name__ == "__main__":
+        print(f"[PHOENIX-7] Mission Control Dashboard starting on :8080")
+        print(f"  Region={AWS_REGION} Cluster={CLUSTER_NAME}")
+        print(f"  Primary={PRIMARY_REGION}/{PRIMARY_CLUSTER}")
+        print(f"  DR site={AWS_REGION != PRIMARY_REGION}")
+        app.run(host="0.0.0.0", port=8080)
+
+  index.html: |
+    <!DOCTYPE html>
+    <html lang="en">
+    <head>
+      <meta charset="UTF-8" />
+      <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+      <title>PHOENIX-7 Mission Control</title>
+      <link href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;700;900&family=JetBrains+Mono:wght@300;400;500&display=swap" rel="stylesheet" />
+      <style>
+        *, *::before, *::after { margin: 0; padding: 0; box-sizing: border-box; }
+
+        :root {
+          --bg-primary: #0a0e1a;
+          --bg-panel: #111827;
+          --bg-panel-header: #1a2332;
+          --border: #1e3a5f;
+          --text-primary: #e0e7ff;
+          --text-secondary: #94a3b8;
+          --text-dim: #64748b;
+          --green: #22c55e;
+          --green-glow: rgba(34, 197, 94, 0.3);
+          --red: #ef4444;
+          --red-glow: rgba(239, 68, 68, 0.3);
+          --yellow: #eab308;
+          --yellow-glow: rgba(234, 179, 8, 0.3);
+          --cyan: #06b6d4;
+          --cyan-glow: rgba(6, 182, 212, 0.2);
+          --orange: #f97316;
+        }
+
+        body {
+          font-family: 'JetBrains Mono', monospace;
+          background: var(--bg-primary);
+          color: var(--text-primary);
+          min-height: 100vh;
+          overflow-x: hidden;
+        }
+
+        /* Starfield */
+        #starfield {
+          position: fixed; top: 0; left: 0; width: 100%; height: 100%;
+          z-index: 0; pointer-events: none;
+        }
+        .star {
+          position: absolute;
+          background: white;
+          border-radius: 50%;
+          animation: twinkle var(--duration) ease-in-out infinite;
+        }
+        @keyframes twinkle {
+          0%, 100% { opacity: var(--min-opacity); }
+          50% { opacity: var(--max-opacity); }
+        }
+
+        .app { position: relative; z-index: 1; padding: 1rem 2rem 2rem; max-width: 1600px; margin: 0 auto; }
+
+        /* Header */
+        .header {
+          display: flex; align-items: center; justify-content: space-between;
+          padding: 1rem 0; border-bottom: 1px solid var(--border); margin-bottom: 1rem;
+        }
+        .header-left { display: flex; align-items: center; gap: 1rem; }
+        .mission-badge {
+          padding: 0.4rem 1.2rem; border-radius: 4px; font-family: 'Orbitron', sans-serif;
+          font-weight: 700; font-size: 0.75rem; letter-spacing: 2px; text-transform: uppercase;
+        }
+        .badge-nominal { background: var(--green); color: #000; box-shadow: 0 0 20px var(--green-glow); }
+        .badge-dr {
+          background: var(--red); color: #fff;
+          box-shadow: 0 0 20px var(--red-glow);
+          animation: pulse-badge 1.5s ease-in-out infinite;
+        }
+        .badge-recovered {
+          background: var(--yellow); color: #000;
+          box-shadow: 0 0 20px var(--yellow-glow);
+          animation: pulse-badge 2s ease-in-out infinite;
+        }
+        @keyframes pulse-badge { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
+
+        .title { font-family: 'Orbitron', sans-serif; font-size: 1.5rem; font-weight: 900; letter-spacing: 3px; }
+        .subtitle { font-size: 0.7rem; color: var(--text-dim); letter-spacing: 4px; text-transform: uppercase; }
+
+        /* DR Banner */
+        .dr-banner {
+          display: none; background: linear-gradient(90deg, rgba(239,68,68,0.15), rgba(239,68,68,0.05));
+          border: 1px solid var(--red); border-radius: 6px; padding: 0.75rem 1.5rem;
+          margin-bottom: 1rem; text-align: center; font-size: 0.85rem;
+          animation: pulse-border 2s ease-in-out infinite;
+        }
+        .dr-banner.active { display: block; }
+        @keyframes pulse-border {
+          0%, 100% { border-color: var(--red); }
+          50% { border-color: rgba(239, 68, 68, 0.3); }
+        }
+        .dr-banner .label { color: var(--red); font-weight: 700; font-family: 'Orbitron', sans-serif; }
+
+        /* Status bar */
+        .status-bar {
+          display: flex; gap: 1rem; margin-bottom: 1.5rem; flex-wrap: wrap;
+        }
+        .status-item {
+          flex: 1; min-width: 150px; background: var(--bg-panel); border: 1px solid var(--border);
+          border-radius: 6px; padding: 0.75rem 1rem; text-align: center;
+        }
+        .status-item .label { font-size: 0.6rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 2px; margin-bottom: 0.3rem; }
+        .status-item .value { font-family: 'Orbitron', sans-serif; font-size: 1rem; font-weight: 700; }
+        .status-item .value.nominal { color: var(--green); }
+        .status-item .value.dr { color: var(--red); }
+        .status-item .value.recovered { color: var(--yellow); }
+        .status-item .value.cyan { color: var(--cyan); }
+
+        /* Panels */
+        .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+        @media (max-width: 1000px) { .grid { grid-template-columns: 1fr; } }
+        .panel {
+          background: var(--bg-panel); border: 1px solid var(--border);
+          border-radius: 8px; overflow: hidden; display: flex; flex-direction: column;
+          max-height: 500px;
+        }
+        .panel-header {
+          background: var(--bg-panel-header); padding: 0.75rem 1rem;
+          border-bottom: 1px solid var(--border); display: flex; align-items: center; gap: 0.5rem;
+          font-family: 'Orbitron', sans-serif; font-size: 0.75rem; font-weight: 700;
+          letter-spacing: 2px; text-transform: uppercase; flex-shrink: 0;
+        }
+        .panel-header .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 6px var(--green-glow); }
+        .panel-body { padding: 1rem; overflow-y: auto; flex: 1; }
+
+        /* Log entries */
+        .log-entry {
+          padding: 0.5rem 0; border-bottom: 1px solid rgba(30, 58, 95, 0.3);
+          font-size: 0.75rem; line-height: 1.5;
+        }
+        .log-entry:last-child { border-bottom: none; }
+        .log-entry .ts { color: var(--text-dim); font-size: 0.65rem; }
+        .log-entry .tag { display: inline-block; padding: 0.1rem 0.4rem; border-radius: 3px; font-size: 0.6rem; font-weight: 700; margin: 0 0.3rem; letter-spacing: 1px; }
+        .tag-NOMINAL { background: rgba(34,197,94,0.15); color: var(--green); }
+        .tag-ADVISORY { background: rgba(234,179,8,0.15); color: var(--yellow); }
+        .tag-CAUTION { background: rgba(249,115,22,0.15); color: var(--orange); }
+        .tag-EVA { background: rgba(6,182,212,0.15); color: var(--cyan); }
+        .tag-MANEUVER { background: rgba(139,92,246,0.15); color: #8b5cf6; }
+        .tag-SYSTEMS { background: rgba(34,197,94,0.15); color: var(--green); }
+        .tag-SCIENCE { background: rgba(234,179,8,0.15); color: var(--yellow); }
+        .tag-CREW { background: rgba(249,115,22,0.15); color: var(--orange); }
+        .log-entry .msg { color: var(--text-secondary); }
+        .log-entry .crew { color: var(--cyan); font-weight: 500; }
+
+        /* Metrics */
+        .metric-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; }
+        .metric {
+          background: rgba(17, 24, 39, 0.6); border: 1px solid var(--border);
+          border-radius: 6px; padding: 0.75rem; text-align: center;
+        }
+        .metric .label { font-size: 0.6rem; color: var(--text-dim); text-transform: uppercase; letter-spacing: 1px; }
+        .metric .value { font-family: 'Orbitron', sans-serif; font-size: 1.3rem; font-weight: 700; color: var(--cyan); margin: 0.3rem 0; }
+        .metric .unit { font-size: 0.6rem; color: var(--text-dim); }
+
+        /* DR Status */
+        .dr-node {
+          display: flex; align-items: center; gap: 0.75rem; padding: 0.75rem;
+          background: rgba(17,24,39,0.6); border: 1px solid var(--border);
+          border-radius: 6px; margin-bottom: 0.75rem;
+        }
+        .dr-indicator {
+          width: 12px; height: 12px; border-radius: 50%; flex-shrink: 0;
+        }
+        .dr-indicator.up { background: var(--green); box-shadow: 0 0 8px var(--green-glow); }
+        .dr-indicator.down { background: var(--red); box-shadow: 0 0 8px var(--red-glow); animation: pulse-badge 1s ease-in-out infinite; }
+        .dr-node .site-name { font-size: 0.75rem; font-weight: 500; }
+        .dr-node .site-detail { font-size: 0.65rem; color: var(--text-dim); }
+        .replication-arrow {
+          text-align: center; padding: 0.5rem; font-size: 0.7rem; color: var(--text-dim);
+        }
+        .replication-arrow .arrow { color: var(--cyan); font-size: 1rem; }
+        .replication-arrow .label { font-size: 0.6rem; letter-spacing: 1px; }
+
+        .empty-state { text-align: center; padding: 2rem; color: var(--text-dim); font-size: 0.8rem; }
+      </style>
+    </head>
+    <body>
+      <div id="starfield"></div>
+      <div class="app">
+        <div class="header">
+          <div class="header-left">
+            <div id="missionBadge" class="mission-badge badge-nominal">SYSTEMS ONLINE</div>
+            <div>
+              <div class="title">PHOENIX-7 MISSION CONTROL</div>
+              <div class="subtitle">Deep Space Telemetry &amp; Flight Operations</div>
+            </div>
+          </div>
+          <div style="text-align:right">
+            <div style="font-size:0.65rem;color:var(--text-dim);letter-spacing:2px;">LAST UPDATE</div>
+            <div id="lastUpdate" style="font-family:'Orbitron',sans-serif;font-size:0.85rem;color:var(--cyan);">--:--:--</div>
+          </div>
+        </div>
+
+        <div id="drBanner" class="dr-banner">
+          <span class="label">DISASTER RECOVERY MODE</span> &mdash;
+          <span id="drBannerText">Primary site failover detected. DR site is now active.</span>
+        </div>
+
+        <div class="status-bar">
+          <div class="status-item"><div class="label">Mission Status</div><div id="statusValue" class="value nominal">--</div></div>
+          <div class="status-item"><div class="label">Active Region</div><div id="regionValue" class="value cyan">--</div></div>
+          <div class="status-item"><div class="label">Cluster</div><div id="clusterValue" class="value cyan">--</div></div>
+          <div class="status-item"><div class="label">S3 Telemetry</div><div id="s3Count" class="value cyan">--</div></div>
+          <div class="status-item"><div class="label">EFS Records</div><div id="efsCount" class="value cyan">--</div></div>
+        </div>
+
+        <div class="grid">
+          <!-- Telemetry Feed -->
+          <div class="panel">
+            <div class="panel-header"><div class="dot"></div>Telemetry Feed (S3)</div>
+            <div class="panel-body" id="telemetryPanel"><div class="empty-state">Awaiting telemetry data...</div></div>
+          </div>
+          <!-- Flight Recorder -->
+          <div class="panel">
+            <div class="panel-header"><div class="dot"></div>Flight Recorder (EFS)</div>
+            <div class="panel-body" id="recorderPanel"><div class="empty-state">Awaiting flight recorder data...</div></div>
+          </div>
+          <!-- System Metrics -->
+          <div class="panel">
+            <div class="panel-header"><div class="dot"></div>System Metrics</div>
+            <div class="panel-body" id="metricsPanel"><div class="empty-state">Awaiting metrics...</div></div>
+          </div>
+          <!-- DR Status -->
+          <div class="panel">
+            <div class="panel-header"><div class="dot"></div>DR Status</div>
+            <div class="panel-body" id="drPanel"><div class="empty-state">Loading DR status...</div></div>
+          </div>
+        </div>
+      </div>
+
+      <script>
+        // Starfield
+        (function() {
+          const sf = document.getElementById('starfield');
+          for (let i = 0; i < 200; i++) {
+            const s = document.createElement('div');
+            s.className = 'star';
+            const size = Math.random() * 2 + 0.5;
+            s.style.width = size + 'px';
+            s.style.height = size + 'px';
+            s.style.left = Math.random() * 100 + '%';
+            s.style.top = Math.random() * 100 + '%';
+            s.style.setProperty('--duration', (Math.random() * 4 + 2) + 's');
+            s.style.setProperty('--min-opacity', '0.1');
+            s.style.setProperty('--max-opacity', (Math.random() * 0.6 + 0.4).toFixed(2));
+            s.style.animationDelay = (Math.random() * 4) + 's';
+            sf.appendChild(s);
+          }
+        })();
+
+        function formatTime(iso) {
+          if (!iso) return '--';
+          const d = new Date(iso);
+          return d.toLocaleTimeString('en-US', { hour12: false }) + '.' + String(d.getMilliseconds()).padStart(3, '0');
+        }
+
+        function renderTelemetry(records) {
+          const el = document.getElementById('telemetryPanel');
+          if (!records || records.length === 0) { el.innerHTML = '<div class="empty-state">No telemetry data available</div>'; return; }
+          el.innerHTML = records.map(r => `
+            <div class="log-entry">
+              <span class="ts">${formatTime(r.timestamp)}</span>
+              <span class="tag tag-${r.status}">${r.status}</span>
+              <span class="tag" style="background:rgba(6,182,212,0.1);color:var(--cyan);">${r.subsystem}</span>
+              <span class="msg">${r.event}</span>
+              <div class="ts" style="margin-top:2px">
+                CPU ${r.readings?.cpu_temp_c}°C | Solar ${r.readings?.solar_voltage_v}V |
+                Batt ${r.readings?.battery_pct}% | Alt ${r.readings?.altitude_km}km
+              </div>
+            </div>`).join('');
+        }
+
+        function renderRecorder(records) {
+          const el = document.getElementById('recorderPanel');
+          if (!records || records.length === 0) { el.innerHTML = '<div class="empty-state">No flight recorder data available</div>'; return; }
+          el.innerHTML = records.map(r => `
+            <div class="log-entry">
+              <span class="ts">${formatTime(r.timestamp)}</span>
+              <span class="tag tag-${r.category}">${r.category}</span>
+              <span class="crew">${r.crew_member}</span>
+              <span class="msg">${r.message}</span>
+              <div class="ts" style="margin-top:2px">
+                Cabin ${r.environment?.cabin_temp_c}°C | ${r.environment?.cabin_pressure_kpa}kPa |
+                O₂ ${r.environment?.o2_pct}% | CO₂ ${r.environment?.co2_ppm}ppm
+              </div>
+            </div>`).join('');
+        }
+
+        function renderMetrics(s3recs, efsrecs) {
+          const el = document.getElementById('metricsPanel');
+          const latest = s3recs && s3recs.length > 0 ? s3recs[0] : null;
+          const latestEfs = efsrecs && efsrecs.length > 0 ? efsrecs[0] : null;
+          if (!latest && !latestEfs) { el.innerHTML = '<div class="empty-state">No metrics available</div>'; return; }
+          const r = latest?.readings || {};
+          const e = latestEfs?.environment || {};
+          el.innerHTML = `<div class="metric-grid">
+            <div class="metric"><div class="label">CPU Temp</div><div class="value">${r.cpu_temp_c ?? '--'}</div><div class="unit">°C</div></div>
+            <div class="metric"><div class="label">Solar Voltage</div><div class="value">${r.solar_voltage_v ?? '--'}</div><div class="unit">V</div></div>
+            <div class="metric"><div class="label">Battery</div><div class="value">${r.battery_pct ?? '--'}</div><div class="unit">%</div></div>
+            <div class="metric"><div class="label">Signal</div><div class="value">${r.signal_dbm ?? '--'}</div><div class="unit">dBm</div></div>
+            <div class="metric"><div class="label">Altitude</div><div class="value">${r.altitude_km ?? '--'}</div><div class="unit">km</div></div>
+            <div class="metric"><div class="label">Velocity</div><div class="value">${r.velocity_kms ?? '--'}</div><div class="unit">km/s</div></div>
+            <div class="metric"><div class="label">Cabin Temp</div><div class="value">${e.cabin_temp_c ?? '--'}</div><div class="unit">°C</div></div>
+            <div class="metric"><div class="label">O₂ Level</div><div class="value">${e.o2_pct ?? '--'}</div><div class="unit">%</div></div>
+          </div>`;
+        }
+
+        function renderDR(data) {
+          const el = document.getElementById('drPanel');
+          const isDR = data.is_dr_site;
+          const primaryHealthy = data.primary_healthy;
+          const primaryStatus = isDR ? (primaryHealthy ? 'ONLINE' : 'DOWN') : 'ONLINE';
+          const drSiteStatus = isDR ? 'ACTIVE' : 'STANDBY';
+          const primaryIndicator = primaryStatus === 'ONLINE' ? 'up' : 'down';
+          const drIndicator = isDR ? 'up' : 'up';
+
+          let replicationHtml = '';
+          if (!isDR) {
+            replicationHtml = `
+              <div class="replication-arrow">
+                <div class="label">S3 CROSS-REGION REPLICATION</div>
+                <div class="arrow">↓ ↓ ↓</div>
+              </div>
+              <div class="replication-arrow">
+                <div class="label">EFS REPLICATION</div>
+                <div class="arrow">↓ ↓ ↓</div>
+              </div>`;
+          } else if (isDR && primaryHealthy) {
+            replicationHtml = `
+              <div class="replication-arrow">
+                <div style="color:var(--yellow);font-weight:700;font-size:0.75rem;">READY FOR FAILBACK</div>
+                <div class="label" style="margin-top:0.3rem">Both sites operational</div>
+              </div>`;
+          } else {
+            replicationHtml = `
+              <div class="replication-arrow">
+                <div style="color:var(--red);font-weight:700;font-size:0.75rem;">REPLICATION INTERRUPTED</div>
+                <div class="label" style="margin-top:0.3rem">Primary site unreachable</div>
+              </div>`;
+          }
+
+          el.innerHTML = `
+            <div class="dr-node">
+              <div class="dr-indicator ${primaryIndicator}"></div>
+              <div>
+                <div class="site-name">Primary Site — ${data.primary_region || '--'}</div>
+                <div class="site-detail">${data.primary_cluster || '--'} &bull; ${primaryStatus}</div>
+              </div>
+            </div>
+            ${replicationHtml}
+            <div class="dr-node">
+              <div class="dr-indicator ${drIndicator}"></div>
+              <div>
+                <div class="site-name">DR Site — ${data.region || '--'}</div>
+                <div class="site-detail">${data.cluster || '--'} &bull; ${drSiteStatus}</div>
+              </div>
+            </div>`;
+        }
+
+        function updateUI(data) {
+          // Update timestamp
+          document.getElementById('lastUpdate').textContent = new Date().toLocaleTimeString('en-US', { hour12: false });
+
+          // Status
+          const sv = document.getElementById('statusValue');
+          sv.textContent = data.status;
+          sv.className = 'value ' + (data.status === 'NOMINAL' ? 'nominal' : data.status.includes('RECOVERED') ? 'recovered' : data.status.includes('DR') ? 'dr' : 'cyan');
+
+          // Badge
+          const badge = document.getElementById('missionBadge');
+          if (data.status === 'NOMINAL') {
+            badge.textContent = 'SYSTEMS ONLINE';
+            badge.className = 'mission-badge badge-nominal';
+          } else if (data.status.includes('RECOVERED')) {
+            badge.textContent = 'PRIMARY RECOVERED';
+            badge.className = 'mission-badge badge-recovered';
+          } else if (data.status.includes('DR')) {
+            badge.textContent = 'DR FAILOVER ACTIVE';
+            badge.className = 'mission-badge badge-dr';
+          } else {
+            badge.textContent = data.status;
+            badge.className = 'mission-badge badge-nominal';
+          }
+
+          // DR Banner
+          const banner = document.getElementById('drBanner');
+          const bannerText = document.getElementById('drBannerText');
+          if (data.is_dr_site) {
+            banner.classList.add('active');
+            if (data.primary_healthy) {
+              bannerText.textContent = 'Primary site has recovered. Ready for failback when confirmed.';
+            } else {
+              bannerText.textContent = 'Primary site failover detected. DR site is now active.';
+            }
+          } else {
+            banner.classList.remove('active');
+          }
+
+          // Status bar values
+          document.getElementById('regionValue').textContent = data.region || '--';
+          document.getElementById('clusterValue').textContent = data.cluster || '--';
+          document.getElementById('s3Count').textContent = data.s3?.total?.toLocaleString() || '0';
+          document.getElementById('efsCount').textContent = data.efs?.total?.toLocaleString() || '0';
+
+          // Panels
+          renderTelemetry(data.s3?.records || []);
+          renderRecorder(data.efs?.records || []);
+          renderMetrics(data.s3?.records || [], data.efs?.records || []);
+          renderDR(data);
+        }
+
+        async function fetchData() {
+          try {
+            const resp = await fetch('/api/data');
+            const data = await resp.json();
+            updateUI(data);
+          } catch (e) {
+            console.error('Fetch failed:', e);
+          }
+        }
+
+        fetchData();
+        setInterval(fetchData, 10000);
+      </script>
+    </body>
+    </html>

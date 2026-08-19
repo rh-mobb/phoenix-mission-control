@@ -1,0 +1,128 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: efs-writer-code
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "phoenix.labels" . | nindent 4 }}
+data:
+  recorder.py: |
+    #!/usr/bin/env python3
+    """PHOENIX-7 Flight Recorder
+
+    Appends JSONL flight log entries to EFS-backed persistent storage every
+    15 seconds. Entries capture crew activities, EVA operations, orbital
+    maneuvers, systems checks, and environmental readings for the PHOENIX-7
+    mission.
+    """
+
+    import json
+    import os
+    import random
+    import time
+    import uuid
+    from datetime import datetime, timezone
+    from pathlib import Path
+
+    HOSTNAME = os.environ.get("HOSTNAME", "unknown")
+    DATA_DIR = Path("/data/flight-recorder")
+
+    CREW = [
+        {"name": "Cmdr. Chen", "role": "Commander"},
+        {"name": "Dr. Okafor", "role": "Flight Surgeon"},
+        {"name": "Lt. Nakamura", "role": "Pilot"},
+        {"name": "Eng. Petrov", "role": "Systems Engineer"},
+        {"name": "Sci. Dubois", "role": "Mission Specialist"},
+    ]
+
+    LOG_ENTRIES = [
+        # EVA operations
+        ("EVA", "EVA-{n} pre-breathe protocol initiated — crew on pure O2"),
+        ("EVA", "EVA-{n} airlock depressurization complete — hatch open"),
+        ("EVA", "EVA-{n} solar panel inspection underway — no anomalies detected"),
+        ("EVA", "EVA-{n} handrail traverse to Node 3 complete"),
+        ("EVA", "EVA-{n} concluded — total duration {h}h {m}m — all objectives met"),
+
+        # Orbital maneuvers
+        ("MANEUVER", "Orbital reboost burn #{n} — delta-v {dv:.2f} m/s applied"),
+        ("MANEUVER", "Debris avoidance maneuver computed — burn window in T-{t} minutes"),
+        ("MANEUVER", "Phasing adjustment complete — rendezvous trajectory confirmed"),
+        ("MANEUVER", "Attitude hold mode engaged — maintaining solar-inertial pointing"),
+
+        # Systems checks
+        ("SYSTEMS", "Daily systems health check — all subsystems reporting nominal"),
+        ("SYSTEMS", "Water recovery system filter replacement complete"),
+        ("SYSTEMS", "CO2 scrubber cartridge rotation — bay {n} now active"),
+        ("SYSTEMS", "Primary power bus load balancing verified"),
+        ("SYSTEMS", "Communication array self-test passed — link budget nominal"),
+        ("SYSTEMS", "Thermal control loop {n} — radiator panel flow rate adjusted"),
+
+        # Science and crew
+        ("SCIENCE", "Microgravity crystal growth experiment batch {n} initiated"),
+        ("SCIENCE", "Earth observation imaging pass — {n} frames captured"),
+        ("SCIENCE", "Radiation dosimetry readings logged — within acceptable limits"),
+        ("CREW", "Crew exercise session completed — resistance training protocol"),
+        ("CREW", "Medical check complete — all crew vitals within normal range"),
+        ("CREW", "Crew meal period — day {n} menu cycle"),
+        ("CREW", "Sleep shift rotation — crew alpha to rest period"),
+    ]
+
+    def generate_entry():
+        now = datetime.now(timezone.utc)
+        crew_member = random.choice(CREW)
+        category, template = random.choice(LOG_ENTRIES)
+
+        message = template.format(
+            n=random.randint(1, 99),
+            h=random.randint(4, 8),
+            m=random.randint(0, 59),
+            dv=random.uniform(0.1, 2.5),
+            t=random.randint(15, 120),
+        )
+
+        entry = {
+            "mission": "PHOENIX-7",
+            "timestamp": now.isoformat(),
+            "source_pod": HOSTNAME,
+            "category": category,
+            "crew_member": crew_member["name"],
+            "crew_role": crew_member["role"],
+            "message": message,
+            "environment": {
+                "cabin_temp_c": round(random.uniform(20.0, 24.0), 1),
+                "cabin_pressure_kpa": round(random.uniform(100.0, 102.5), 1),
+                "humidity_pct": round(random.uniform(35.0, 55.0), 1),
+                "co2_ppm": round(random.uniform(400, 2000)),
+                "o2_pct": round(random.uniform(20.5, 21.5), 1),
+            },
+            "entry_id": str(uuid.uuid4()),
+        }
+        return entry
+
+    def append_jsonl(filepath, entry):
+        filepath.parent.mkdir(parents=True, exist_ok=True)
+        with open(filepath, "a") as f:
+            f.write(json.dumps(entry) + "\n")
+
+    def main():
+        print(f"[PHOENIX-7] Flight Recorder online — pod={HOSTNAME}")
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+
+        shared_log = DATA_DIR / "shared-timeline.jsonl"
+        pod_log = DATA_DIR / f"{HOSTNAME}.jsonl"
+
+        seq = 0
+        while True:
+            try:
+                entry = generate_entry()
+                append_jsonl(shared_log, entry)
+                append_jsonl(pod_log, entry)
+                seq += 1
+                print(f"[REC #{seq:05d}] {entry['timestamp']} | {entry['category']:>10} | "
+                      f"{entry['crew_member']} | {entry['message'][:60]}")
+            except Exception as e:
+                print(f"[ERROR] Flight recorder write failed: {e}")
+            time.sleep(15)
+
+    if __name__ == "__main__":
+        main()

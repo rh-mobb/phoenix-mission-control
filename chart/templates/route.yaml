@@ -1,0 +1,48 @@
+{{- if .Values.route.enabled }}
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: mission-control
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: mission-control
+    {{- include "phoenix.labels" . | nindent 4 }}
+spec:
+  to:
+    kind: Service
+    name: mission-control
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+---
+{{- if .Values.route.customDomain }}
+apiVersion: route.openshift.io/v1
+kind: Route
+metadata:
+  name: mission-control-custom
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: mission-control
+    {{- include "phoenix.labels" . | nindent 4 }}
+spec:
+  host: {{ .Values.route.customDomain | quote }}
+  to:
+    kind: Service
+    name: mission-control
+    weight: 100
+  port:
+    targetPort: http
+  tls:
+    termination: edge
+    insecureEdgeTerminationPolicy: Redirect
+    {{- if and .Values.route.tls.certificate .Values.route.tls.key }}
+    certificate: |
+{{ .Values.route.tls.certificate | indent 6 }}
+    key: |
+{{ .Values.route.tls.key | indent 6 }}
+    {{- end }}
+{{- end }}
+{{- end }}

@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: shared-flight-data
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "phoenix.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteMany
+  storageClassName: {{ .Values.efs.storageClassName }}
+  resources:
+    requests:
+      storage: 5Gi

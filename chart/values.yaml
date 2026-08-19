@@ -1,0 +1,21 @@
+region: us-east-1
+clusterName: ""
+
+s3:
+  bucket: ""
+  roleArn: ""
+
+efs:
+  fileSystemId: ""
+  storageClassName: efs-sc
+
+primaryRegion: us-east-1
+primaryCluster: ""
+primaryHealthUrl: ""
+
+route:
+  enabled: true
+  customDomain: ""
+  tls:
+    certificate: ""
+    key: ""

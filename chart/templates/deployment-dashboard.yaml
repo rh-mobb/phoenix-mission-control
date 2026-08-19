@@ -1,0 +1,91 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mission-control
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: mission-control
+    {{- include "phoenix.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mission-control
+  template:
+    metadata:
+      labels:
+        app: mission-control
+        {{- include "phoenix.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: dashboard
+      containers:
+        - name: mission-control
+          image: python:3.11-slim
+          command:
+            - sh
+            - -c
+            - "pip install -q flask boto3 && python /app/app.py"
+          ports:
+            - containerPort: 8080
+              protocol: TCP
+          env:
+            - name: S3_BUCKET
+              value: {{ .Values.s3.bucket | quote }}
+            - name: AWS_REGION
+              value: {{ .Values.region | quote }}
+            - name: CLUSTER_NAME
+              value: {{ .Values.clusterName | quote }}
+            - name: PRIMARY_REGION
+              value: {{ .Values.primaryRegion | quote }}
+            - name: PRIMARY_CLUSTER
+              value: {{ .Values.primaryCluster | quote }}
+            - name: PRIMARY_HEALTH_URL
+              value: {{ .Values.primaryHealthUrl | quote }}
+            - name: AWS_ROLE_ARN
+              value: {{ .Values.s3.roleArn | quote }}
+            - name: AWS_WEB_IDENTITY_TOKEN_FILE
+              value: /var/run/secrets/sts/token
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: dashboard-code
+              mountPath: /app
+            - name: shared-flight-data
+              mountPath: /data/flight-recorder
+              readOnly: true
+            - name: aws-token
+              mountPath: /var/run/secrets/sts
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: dashboard-code
+          configMap:
+            name: dashboard-code
+        - name: shared-flight-data
+          persistentVolumeClaim:
+            claimName: shared-flight-data
+        - name: aws-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: sts.amazonaws.com
+                  expirationSeconds: 3600
+                  path: token

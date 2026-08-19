@@ -1,0 +1,6 @@
+apiVersion: v2
+name: phoenix-mission-control
+description: A space-themed DR demo application for ROSA + OADP disaster recovery demonstrations
+type: application
+version: 0.1.0
+appVersion: "1.0.0"

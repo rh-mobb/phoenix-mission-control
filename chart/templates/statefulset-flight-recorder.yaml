@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: flight-recorder
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: flight-recorder
+    {{- include "phoenix.labels" . | nindent 4 }}
+spec:
+  replicas: 2
+  serviceName: flight-recorder
+  selector:
+    matchLabels:
+      app: flight-recorder
+  template:
+    metadata:
+      labels:
+        app: flight-recorder
+        {{- include "phoenix.labels" . | nindent 8 }}
+    spec:
+      containers:
+        - name: flight-recorder
+          image: python:3.11-slim
+          command:
+            - python
+            - /app/recorder.py
+          env:
+            - name: HOSTNAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+          volumeMounts:
+            - name: efs-writer-code
+              mountPath: /app
+            - name: shared-flight-data
+              mountPath: /data/flight-recorder
+            - name: flight-data
+              mountPath: /data/pod-local
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+      volumes:
+        - name: efs-writer-code
+          configMap:
+            name: efs-writer-code
+        - name: shared-flight-data
+          persistentVolumeClaim:
+            claimName: shared-flight-data
+  volumeClaimTemplates:
+    - metadata:
+        name: flight-data
+      spec:
+        accessModes:
+          - ReadWriteMany
+        storageClassName: {{ .Values.efs.storageClassName }}
+        resources:
+          requests:
+            storage: 5Gi

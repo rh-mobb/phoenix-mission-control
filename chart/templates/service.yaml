@@ -1,0 +1,35 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: mission-control
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: mission-control
+    {{- include "phoenix.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  ports:
+    - port: 8080
+      targetPort: 8080
+      protocol: TCP
+      name: http
+  selector:
+    app: mission-control
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: flight-recorder
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: flight-recorder
+    {{- include "phoenix.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  ports:
+    - port: 80
+      targetPort: 80
+      protocol: TCP
+      name: http
+  selector:
+    app: flight-recorder

@@ -1,0 +1,64 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: telemetry-transmitter
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app: telemetry-transmitter
+    {{- include "phoenix.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: telemetry-transmitter
+  template:
+    metadata:
+      labels:
+        app: telemetry-transmitter
+        {{- include "phoenix.labels" . | nindent 8 }}
+    spec:
+      serviceAccountName: s3-writer
+      containers:
+        - name: telemetry-transmitter
+          image: python:3.11-slim
+          command:
+            - sh
+            - -c
+            - "pip install -q boto3 && python /app/telemetry.py"
+          env:
+            - name: S3_BUCKET
+              value: {{ .Values.s3.bucket | quote }}
+            - name: AWS_REGION
+              value: {{ .Values.region | quote }}
+            - name: CLUSTER_NAME
+              value: {{ .Values.clusterName | quote }}
+            - name: AWS_ROLE_ARN
+              value: {{ .Values.s3.roleArn | quote }}
+            - name: AWS_WEB_IDENTITY_TOKEN_FILE
+              value: /var/run/secrets/sts/token
+            - name: HOME
+              value: /tmp
+          volumeMounts:
+            - name: s3-writer-code
+              mountPath: /app
+            - name: aws-token
+              mountPath: /var/run/secrets/sts
+              readOnly: true
+          resources:
+            requests:
+              cpu: 50m
+              memory: 128Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+      volumes:
+        - name: s3-writer-code
+          configMap:
+            name: s3-writer-code
+        - name: aws-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: sts.amazonaws.com
+                  expirationSeconds: 3600
+                  path: token
